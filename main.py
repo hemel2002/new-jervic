@@ -6,6 +6,7 @@ import traceback
 from pathlib import Path
 
 import sounddevice as sd
+import numpy as np
 from google import genai
 from google.genai import types
 from ui import JarvisUI
@@ -573,6 +574,11 @@ class JarvisLive:
                     )
                 )
             ),
+            realtime_input_config=types.RealtimeInputConfig(
+                automatic_activity_detection=types.AutomaticActivityDetection(
+                    silence_duration_ms=400
+                )
+            ),
         )
 
     async def _execute_tool(self, fc) -> types.FunctionResponse:
@@ -724,7 +730,9 @@ class JarvisLive:
             with self._speaking_lock:
                 jarvis_speaking = self._is_speaking
             if not jarvis_speaking and not self.ui.muted:
-                data = indata.tobytes()
+                # Apply 3.0x digital gain to audio samples and clip to [-32768, 32767]
+                amplified = np.clip(indata.astype(np.int32) * 3, -32768, 32767).astype(np.int16)
+                data = amplified.tobytes()
                 loop.call_soon_threadsafe(
                     self.out_queue.put_nowait,
                     {"data": data, "mime_type": "audio/pcm"}
@@ -736,6 +744,7 @@ class JarvisLive:
                 channels=CHANNELS,
                 dtype="int16",
                 blocksize=CHUNK_SIZE,
+                latency="high",
                 callback=callback,
             ):
                 print("[JARVIS] 🎤 Mic stream open")
@@ -813,7 +822,8 @@ class JarvisLive:
             samplerate=RECEIVE_SAMPLE_RATE,
             channels=CHANNELS,
             dtype="int16",
-            blocksize=CHUNK_SIZE,
+            blocksize=0,
+            latency="low",
         )
         stream.start()
         try:
@@ -848,7 +858,7 @@ class JarvisLive:
                     self.session        = session
                     self._loop          = asyncio.get_event_loop()
                     self.audio_in_queue = asyncio.Queue()
-                    self.out_queue      = asyncio.Queue(maxsize=10)
+                    self.out_queue      = asyncio.Queue(maxsize=0)
 
                     print("[JARVIS] ✅ Connected.")
                     self.ui.set_state("LISTENING")
